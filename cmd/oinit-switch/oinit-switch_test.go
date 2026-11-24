@@ -4,9 +4,61 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestSuWhitelist(t *testing.T) {
+	tests := []struct {
+		name            string
+		environ         []string
+		includeOIDCSock bool
+		want            []string
+	}{
+		{
+			name:    "no relevant variables",
+			environ: []string{"PATH=/usr/bin", "HOME=/home/oinit"},
+			want:    nil,
+		},
+		{
+			name:    "ssh session variables",
+			environ: []string{"SSH_CONNECTION=192.0.2.1 1234 192.0.2.2 22", "SSH_USER_AUTH=/run/sshd/auth"},
+			want:    []string{"SSH_CONNECTION", "SSH_USER_AUTH"},
+		},
+		{
+			name:            "oidc socket set by oinit-switch",
+			environ:         []string{"OIDC_SOCK=/tmp/oidc-forward-1"},
+			includeOIDCSock: true,
+			want:            []string{"OIDC_SOCK"},
+		},
+		{
+			name:    "inherited oidc socket is not propagated",
+			environ: []string{"OIDC_SOCK=/tmp/attacker-controlled"},
+			want:    nil,
+		},
+		{
+			name:            "stable order and ignores unrelated variables",
+			environ:         []string{"SSH_USER_AUTH=/run/sshd/auth", "FOO=bar", "OIDC_SOCK=/tmp/oidc-forward-1", "SSH_CONNECTION=client server"},
+			includeOIDCSock: true,
+			want:            []string{"OIDC_SOCK", "SSH_CONNECTION", "SSH_USER_AUTH"},
+		},
+		{
+			name:    "malformed entry ignored",
+			environ: []string{"SSH_CONNECTION"},
+			want:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := suWhitelist(tt.environ, tt.includeOIDCSock)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("suWhitelist = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func cfg(allow, block []string) switchConfig {
 	c := switchConfig{allowUsers: map[string]bool{}, blockUsers: map[string]bool{}}

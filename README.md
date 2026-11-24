@@ -41,7 +41,7 @@ oinit-switch supports forwarding the client's oidc-agent socket to the remote se
 
 1. Detects the forwarded socket by scanning `/proc/net/unix` for entries matching `oidc-forward`. Multiple concurrent sessions are disambiguated by matching socket inodes against the session's sshd process; if that fails, the newest socket owned by the current user is selected.
 2. Chowns the socket to the target user (requires `CAP_CHOWN` on the oinit-switch binary, set via `setcap cap_chown=ep`).
-3. Sets `OIDC_SOCK` in the environment and passes it through `su -w OIDC_SOCK` so the target user's session can use it.
+3. Sets `OIDC_SOCK` in the environment and passes it through `su`'s environment whitelist so the target user's session can use it. The same mechanism preserves sshd's `SSH_CONNECTION` and `SSH_USER_AUTH` session variables.
 4. Cleans up the socket on session exit (via `rm -f` appended to the `su -c` command) and on fatal errors.
 
 ### CA Discovery (`internal/dnsutil/`)

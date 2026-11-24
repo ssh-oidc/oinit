@@ -21,6 +21,15 @@ access.
 - **TTY Detection**: Prevents command execution with TTY allocation to avoid security holes
 - **Minimal Privileges**: Uses `execve` to replace itself, minimizing resource usage
 
+### Environment
+
+`oinit-switch` preserves `SSH_CONNECTION` and `SSH_USER_AUTH` (when set by
+sshd) across `su`'s login-environment reset, so scripts and audit tooling in the
+target session still see the client address and authentication details.
+`SSH_USER_AUTH` is only present when sshd is configured with
+`ExposeAuthInfo yes`. `OIDC_SOCK` is preserved the same way when oidc-agent
+socket forwarding is enabled. Other inherited variables are not passed through.
+
 ### Configuration
 
 No configuration files needed. Requirements:
