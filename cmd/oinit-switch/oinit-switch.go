@@ -41,6 +41,36 @@ const (
 // service user and may hold CAP_CHOWN).
 var suCandidates = []string{"/usr/bin/su", "/bin/su"}
 
+// sshSessionEnvVars are inherited variables that must survive su's
+// login-environment reset. They are part of the session information sshd
+// provides and are commonly used by login shells and audit tooling.
+var sshSessionEnvVars = []string{"SSH_CONNECTION", "SSH_USER_AUTH"}
+
+// suWhitelist returns the variables present in environ that should be passed to
+// su -w, in a stable order. OIDC_SOCK is included only when this process set it
+// after successfully forwarding an oidc-agent socket; an inherited OIDC_SOCK is
+// never propagated.
+func suWhitelist(environ []string, includeOIDCSock bool) []string {
+	set := make(map[string]bool)
+	for _, entry := range environ {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok {
+			set[name] = true
+		}
+	}
+
+	var whitelist []string
+	if includeOIDCSock && set["OIDC_SOCK"] {
+		whitelist = append(whitelist, "OIDC_SOCK")
+	}
+	for _, name := range sshSessionEnvVars {
+		if set[name] {
+			whitelist = append(whitelist, name)
+		}
+	}
+	return whitelist
+}
+
 // getentCandidates are the absolute paths searched, in order, for the getent
 // binary. getent resolves names through the host's NSS configuration, so LDAP
 // and SSSD users are visible just as they are to sshd(8) and su(1). A fixed
@@ -625,6 +655,7 @@ func main() {
 
 	// Chown the forwarded socket to the target user (requires CAP_CHOWN).
 	var suOpts []string
+	oidcSockSet := false
 	if socketPath != "" {
 		targetUser, err := lookupPasswd(target)
 		if err != nil {
@@ -640,9 +671,13 @@ func main() {
 			} else {
 				logf(fmt.Sprintf("oidc-agent forwarding enabled via %s", socketPath))
 				os.Setenv("OIDC_SOCK", socketPath)
-				suOpts = append(suOpts, "-w", "OIDC_SOCK")
+				oidcSockSet = true
 			}
 		}
+	}
+
+	if whitelist := suWhitelist(os.Environ(), oidcSockSet); len(whitelist) > 0 {
+		suOpts = append(suOpts, "-w", strings.Join(whitelist, ","))
 	}
 
 	// Resolve su from a fixed absolute-path list, never via $PATH.

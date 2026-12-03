@@ -32,7 +32,17 @@ must be explicitly allowed on the server. See **oinit-switch.conf**(5).
 
 **oinit-switch** optionally forwards a client's **oidc-agent**(1) socket
 (received via SSH remote port forwarding) into the target user's session, setting
-`OIDC_SOCK` accordingly. It is not intended to be run by users directly.
+`OIDC_SOCK` accordingly.
+
+When switching users, **oinit-switch** preserves `SSH_CONNECTION` and
+`SSH_USER_AUTH` (when sshd set them) across the login-environment reset performed
+by **su**(1), so the target session can still see the client address and the
+authentication information. `SSH_USER_AUTH` is only present when sshd is
+configured with `ExposeAuthInfo yes`. `OIDC_SOCK` is preserved in the same way
+when socket forwarding is enabled. Other inherited variables are not passed
+through.
+
+It is not intended to be run by users directly.
 
 # CONFIGURATION
 
