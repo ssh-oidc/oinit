@@ -84,20 +84,22 @@ func isStrongPublicKey(pub ssh.PublicKey) (bool, string) {
 	}
 }
 
-// isKeyAlgorithmAllowed reports whether the client public key is of one of the
-// host group's accepted key algorithms (user-key-algorithms). Names that fail
-// to parse never match (they are rejected at config load anyway).
-func isKeyAlgorithmAllowed(pub ssh.PublicKey, algs []string) bool {
-	for _, name := range algs {
-		a, err := keyalg.Parse(name)
+// matchKeyAlgorithm returns the entry of the host group's accepted key
+// algorithms (user-key-algorithms) that the client public key matches, and its
+// 1-based position in that list. ok is false if the key matches none of them.
+// Names that fail to parse never match (they are rejected at config load
+// anyway).
+func matchKeyAlgorithm(pub ssh.PublicKey, algs []string) (name string, pos int, ok bool) {
+	for i, n := range algs {
+		a, err := keyalg.Parse(n)
 		if err != nil {
 			continue
 		}
 		if a.Matches(pub) {
-			return true
+			return a.String(), i + 1, true
 		}
 	}
-	return false
+	return "", 0, false
 }
 
 // keyAlgorithmRejectedError is returned to the client when its key algorithm is
@@ -442,7 +444,8 @@ func PostHostCertificate(c *gin.Context) {
 
 	// Only certify keys of an algorithm the host group accepts (the list the
 	// client was offered via GET /:host).
-	if !isKeyAlgorithmAllowed(pubkey, info.UserKeyAlgorithms) {
+	keyAlg, keyAlgPos, ok := matchKeyAlgorithm(pubkey, info.UserKeyAlgorithms)
+	if !ok {
 		log.Printf("Refusing to sign public key of type %s: not in user-key-algorithms %v", pubkey.Type(), info.UserKeyAlgorithms)
 		Error(c, http.StatusBadRequest, keyAlgorithmRejectedError(pubkey.Type(), info.UserKeyAlgorithms))
 		return
@@ -694,7 +697,13 @@ func PostHostCertificate(c *gin.Context) {
 		return
 	}
 
-	log.Printf("Issued certificate '%s' valid until '%s'", ssh.FingerprintSHA256(cert.Key), time.Unix(int64(cert.ValidBefore-1), 0))
+	// Log the key algorithm (and its rank in user-key-algorithms) so operators
+	// can see which clients still use a non-preferred algorithm (e.g. pre-
+	// user-key-algorithms clients sending ed25519) before dropping it. The
+	// fingerprint and key ID are the ones sshd logs on login.
+	log.Printf("Issued certificate '%s' key-algorithm %s (preference %d of %d) host %q id %q valid until '%s'",
+		ssh.FingerprintSHA256(cert.Key), keyAlg, keyAlgPos, len(info.UserKeyAlgorithms),
+		host.Host, cert.KeyId, time.Unix(int64(cert.ValidBefore-1), 0))
 
 	c.JSON(http.StatusCreated, ApiResponseCertificate{
 		Certificate: strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(&cert)), "\n"),

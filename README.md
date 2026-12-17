@@ -26,7 +26,7 @@ This repository contains a collection of programs to enable OpenSSH login for fe
 1. **Client (`oinit match`)** is invoked transparently by OpenSSH via a `Match exec` block in `~/.ssh/config`.
 2. The client resolves the CA URL for the target host (from `~/.ssh/oinit_hosts` or `/etc/ssh/ssh_oinit_hosts`).
 3. An OIDC access token is obtained — checked in order: environment variables (`ACCESS_TOKEN`, `BEARER_TOKEN`, etc.), `BEARER_TOKEN_FILE`, `$XDG_RUNTIME_DIR/bt_u$UID`, `/tmp/bt_u$UID`, oidc-agent, manual TTY prompt.
-4. The client generates an ephemeral key pair of the first algorithm the CA advertises in `user-key-algorithms` (default `rsa-4096`; RSA-4096 for older CAs), sends the public key + token to the CA.
+4. The client generates an ephemeral key pair of the first algorithm the CA advertises in `user-key-algorithms` (default `rsa-4096 ed25519`; RSA-4096 for older CAs), sends the public key + token to the CA.
 5. **CA (`oinit-ca`)** validates the token against motley_cue (`/user/deploy`), then signs and returns an SSH certificate with `force-command: oinit-switch <username>` and principal `oinit`.
 6. The client loads the certificate into ssh-agent (preferred) or saves it to `~/.ssh/oinit_<host>_<port>-cert.pub`. If gpg-agent is detected, file-based storage is used instead.
 7. OpenSSH connects as the `oinit` user. The server's `ForceCommand` invokes **oinit-shell**, which only allows running **oinit-switch**, which `su`s to the target user. If the user connected directly as themselves (via the username principal), `oinit-switch` detects `targetUid == curUid` and exits immediately.

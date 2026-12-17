@@ -287,8 +287,8 @@ func TestUserKeyAlgorithmsParsing(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	info, _ := conf.GetInfo("login.example.com")
-	if len(info.UserKeyAlgorithms) != 1 || info.UserKeyAlgorithms[0] != DefaultUserKeyAlgorithms {
-		t.Fatalf("default: got %v, want [%s]", info.UserKeyAlgorithms, DefaultUserKeyAlgorithms)
+	if got := strings.Join(info.UserKeyAlgorithms, " "); got != "rsa-4096 ed25519" {
+		t.Fatalf("default: got %v, want [rsa-4096 ed25519]", info.UserKeyAlgorithms)
 	}
 
 	conf, err = loadTestConfig(t, "user-key-algorithms = RSA-8192, ed25519 ecdsa-384\n")

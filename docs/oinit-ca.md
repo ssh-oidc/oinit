@@ -77,10 +77,13 @@ cert-validity = 28800
 # a second to a few seconds, rsa-8192 can take tens of seconds.
 #
 # UPGRADE NOTE: oinit clients before this option existed always generate
-# ed25519 keys and are refused unless ed25519 is listed. Add it during the
-# transition, e.g.: user-key-algorithms = rsa-4096 ed25519
-# Default: rsa-4096
-;user-key-algorithms = rsa-4096
+# ed25519 keys and are refused unless ed25519 is listed. The default lists it,
+# so upgrading the CA does not lock them out; set e.g.
+# user-key-algorithms = rsa-4096 once all clients are updated. The CA logs the
+# key algorithm of every issued certificate ("key-algorithm ed25519"), so
+# remaining old clients can be found in its log.
+# Default: rsa-4096 ed25519
+;user-key-algorithms = rsa-4096 ed25519
 
 # Fallback certificate validity, in case the token does not contain an
 # `exp`iry claim (e.g. google)

@@ -32,7 +32,9 @@ const (
 
 	// DefaultUserKeyAlgorithms is the client key algorithm list (in order of
 	// preference) used when a host group does not set user-key-algorithms.
-	DefaultUserKeyAlgorithms = "rsa-4096"
+	// ed25519 is included so that clients predating user-key-algorithms (which
+	// always send ed25519 keys) keep working after a CA upgrade.
+	DefaultUserKeyAlgorithms = "rsa-4096 ed25519"
 )
 
 type DefaultOptions struct {
