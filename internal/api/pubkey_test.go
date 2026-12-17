@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -53,5 +54,44 @@ func TestIsStrongPublicKey(t *testing.T) {
 				t.Fatalf("isStrongPublicKey(%s) = %v (%q), want %v", tt.key.Type(), ok, reason, tt.wantOK)
 			}
 		})
+	}
+}
+
+func TestIsKeyAlgorithmAllowed(t *testing.T) {
+	edPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	rsa3072, _ := rsa.GenerateKey(rand.Reader, 3072)
+	ec256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ec384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+
+	tests := []struct {
+		name   string
+		key    ssh.PublicKey
+		algs   []string
+		wantOK bool
+	}{
+		{"ed25519 in list", sshKey(t, edPub), []string{"rsa-4096", "ed25519"}, true},
+		{"ed25519 not in list", sshKey(t, edPub), []string{"rsa-4096"}, false},
+		{"rsa exact size", sshKey(t, rsa3072), []string{"rsa-3072"}, true},
+		{"rsa size mismatch", sshKey(t, rsa3072), []string{"rsa-4096"}, false},
+		{"ecdsa curve match", sshKey(t, ec384), []string{"ecdsa-384"}, true},
+		{"ecdsa curve mismatch", sshKey(t, ec256), []string{"ecdsa-384"}, false},
+		{"empty list refuses all", sshKey(t, edPub), nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isKeyAlgorithmAllowed(tt.key, tt.algs); got != tt.wantOK {
+				t.Fatalf("isKeyAlgorithmAllowed(%s, %v) = %v, want %v", tt.key.Type(), tt.algs, got, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestKeyAlgorithmRejectedError(t *testing.T) {
+	msg := keyAlgorithmRejectedError("ssh-ed25519", []string{"rsa-4096", "ecdsa-384"})
+	for _, want := range []string{"ssh-ed25519", "rsa-4096, ecdsa-384", "not a problem with your access token", "update oinit"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message %q lacks %q", msg, want)
+		}
 	}
 }

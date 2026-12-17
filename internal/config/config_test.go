@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -277,5 +278,73 @@ func TestCacheDurationDefault(t *testing.T) {
 				t.Errorf("CacheDuration = %d, want %d", info.CacheDuration, tc.want)
 			}
 		})
+	}
+}
+
+func TestUserKeyAlgorithmsParsing(t *testing.T) {
+	conf, err := loadTestConfig(t, "")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	info, _ := conf.GetInfo("login.example.com")
+	if len(info.UserKeyAlgorithms) != 1 || info.UserKeyAlgorithms[0] != DefaultUserKeyAlgorithms {
+		t.Fatalf("default: got %v, want [%s]", info.UserKeyAlgorithms, DefaultUserKeyAlgorithms)
+	}
+
+	conf, err = loadTestConfig(t, "user-key-algorithms = RSA-8192, ed25519 ecdsa-384\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	info, _ = conf.GetInfo("login.example.com")
+	want := []string{"rsa-8192", "ed25519", "ecdsa-384"}
+	if strings.Join(info.UserKeyAlgorithms, " ") != strings.Join(want, " ") {
+		t.Fatalf("override: got %v, want %v", info.UserKeyAlgorithms, want)
+	}
+
+	for _, bad := range []string{"rsa-2048", "dsa", "ed25519 ed25519"} {
+		if _, err := loadTestConfig(t, "user-key-algorithms = "+bad+"\n"); err == nil {
+			t.Fatalf("expected load error for %q", bad)
+		}
+	}
+}
+
+func TestUserKeyAlgorithmsGlobalDefault(t *testing.T) {
+	dir := t.TempDir()
+	priv, pub := writeTestKeys(t, dir)
+	ini := "" +
+		"host-ca-privkey = " + priv + "\n" +
+		"host-ca-pubkey  = " + pub + "\n" +
+		"user-ca-privkey = " + priv + "\n" +
+		"user-ca-pubkey  = " + pub + "\n" +
+		"cert-validity   = 21600\n" +
+		"user-key-algorithms = ed25519\n" +
+		"\n" +
+		"[a]\n" +
+		"a.example.com = https://a.example.com\n" +
+		"\n" +
+		"[b]\n" +
+		"b.example.com = https://b.example.com\n" +
+		"user-key-algorithms = rsa-4096\n"
+	path := filepath.Join(dir, "config.ini")
+	if err := os.WriteFile(path, []byte(ini), 0600); err != nil {
+		t.Fatal(err)
+	}
+	conf, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	a, _ := conf.GetInfo("a.example.com")
+	b, _ := conf.GetInfo("b.example.com")
+	if strings.Join(a.UserKeyAlgorithms, " ") != "ed25519" {
+		t.Fatalf("global: got %v", a.UserKeyAlgorithms)
+	}
+	if strings.Join(b.UserKeyAlgorithms, " ") != "rsa-4096" {
+		t.Fatalf("per-group override: got %v", b.UserKeyAlgorithms)
+	}
+	// The option must not leak into the host map.
+	for _, g := range conf.HostGroups {
+		if _, ok := g.Hosts["user-key-algorithms"]; ok {
+			t.Fatalf("user-key-algorithms parsed as host in group %s", g.Name)
+		}
 	}
 }

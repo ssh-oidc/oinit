@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lbrocke/oinit/internal/config"
+	"github.com/lbrocke/oinit/internal/keyalg"
 	oidcutil "github.com/lbrocke/oinit/internal/oidc"
 	"github.com/lbrocke/oinit/internal/util"
 	"github.com/lbrocke/oinit/pkg/libmotleycue"
@@ -53,7 +54,7 @@ func isValidUsername(name string) bool {
 }
 
 // minClientRSABits is the smallest RSA client key the CA will certify.
-const minClientRSABits = 3072
+const minClientRSABits = keyalg.MinRSABits
 
 // isStrongPublicKey reports whether the client public key is acceptable to
 // certify, returning a reason when it is not. Ed25519 and NIST-P curves are
@@ -81,6 +82,33 @@ func isStrongPublicKey(pub ssh.PublicKey) (bool, string) {
 	default:
 		return false, "unsupported or weak key type: " + pub.Type()
 	}
+}
+
+// isKeyAlgorithmAllowed reports whether the client public key is of one of the
+// host group's accepted key algorithms (user-key-algorithms). Names that fail
+// to parse never match (they are rejected at config load anyway).
+func isKeyAlgorithmAllowed(pub ssh.PublicKey, algs []string) bool {
+	for _, name := range algs {
+		a, err := keyalg.Parse(name)
+		if err != nil {
+			continue
+		}
+		if a.Matches(pub) {
+			return true
+		}
+	}
+	return false
+}
+
+// keyAlgorithmRejectedError is returned to the client when its key algorithm is
+// not accepted. Clients before user-key-algorithms always generate Ed25519 and
+// print this text verbatim, followed by a hint about where their access token
+// came from; the message therefore states explicitly that the token is not the
+// problem and that updating the client fixes it.
+func keyAlgorithmRejectedError(keyType string, algs []string) string {
+	return "Your oinit client is outdated or misconfigured: it sent a " + keyType +
+		" key, but this host only accepts " + strings.Join(algs, ", ") +
+		". This is not a problem with your access token. Please update oinit."
 }
 
 // isUsernameAllowed reports whether a certificate may be issued for the resolved
@@ -151,6 +179,11 @@ type ApiResponseIndex struct {
 type ApiResponseHost struct {
 	PublicKey string     `json:"publickey"`
 	Providers []Provider `json:"providers"`
+	// KeyAlgorithms lists the client key algorithms the CA certifies for this
+	// host, in order of preference (e.g. "rsa-4096", "ed25519"). Clients
+	// should generate the first one they support; keys of any other
+	// algorithm are refused.
+	KeyAlgorithms []string `json:"key_algorithms"`
 }
 
 type ApiResponseCertificate struct {
@@ -348,8 +381,9 @@ func GetHost(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, ApiResponseHost{
-		PublicKey: strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(info.HostCAPublicKey)), "\n"),
-		Providers: providers,
+		PublicKey:     strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(info.HostCAPublicKey)), "\n"),
+		Providers:     providers,
+		KeyAlgorithms: info.UserKeyAlgorithms,
 	})
 }
 
@@ -397,12 +431,20 @@ func PostHostCertificate(c *gin.Context) {
 		return
 	}
 
-	// Refuse to certify a weak client public key. The official client generates
-	// an ephemeral Ed25519 key, so this only rejects a non-standard/malicious
-	// client; it is defence-in-depth (the client certifies its own key).
+	// Refuse to certify a weak client public key. This is a baseline that
+	// holds regardless of configuration (defence-in-depth; the configured
+	// algorithms are already restricted to strong ones at config load).
 	if ok, reason := isStrongPublicKey(pubkey); !ok {
 		log.Printf("Refusing to sign weak public key: %s", reason)
 		Error(c, http.StatusBadRequest, ERR_BAD_BODY)
+		return
+	}
+
+	// Only certify keys of an algorithm the host group accepts (the list the
+	// client was offered via GET /:host).
+	if !isKeyAlgorithmAllowed(pubkey, info.UserKeyAlgorithms) {
+		log.Printf("Refusing to sign public key of type %s: not in user-key-algorithms %v", pubkey.Type(), info.UserKeyAlgorithms)
+		Error(c, http.StatusBadRequest, keyAlgorithmRejectedError(pubkey.Type(), info.UserKeyAlgorithms))
 		return
 	}
 

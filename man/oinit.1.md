@@ -27,7 +27,8 @@ managing short-lived SSH certificates from an oinit Certificate Authority
 Once a host is registered with **oinit add**, an SSH connection to that host is
 transparently intercepted through a `Match exec` block written to the user's SSH
 configuration. For each connection **oinit** obtains an OpenID Connect access
-token, generates an ephemeral Ed25519 key pair, requests a signed certificate
+token, generates an ephemeral key pair of the type the CA asks for (RSA-4096 for
+CAs that do not specify one), requests a signed certificate
 from the CA, and loads it into **ssh-agent**(1) (or stores it on disk), after
 which OpenSSH proceeds normally using the certificate.
 

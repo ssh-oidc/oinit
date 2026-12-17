@@ -11,6 +11,15 @@ definitions:
     type: object
   api.ApiResponseHost:
     properties:
+      key_algorithms:
+        description: |-
+          KeyAlgorithms lists the client key algorithms the CA certifies for this
+          host, in order of preference (e.g. "rsa-4096", "ed25519"). Clients
+          should generate the first one they support; keys of any other
+          algorithm are refused.
+        items:
+          type: string
+        type: array
       providers:
         items:
           $ref: '#/definitions/api.Provider'

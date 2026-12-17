@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/ed25519"
+	"crypto"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lbrocke/oinit/internal/api"
 	"github.com/lbrocke/oinit/internal/dnsutil"
+	"github.com/lbrocke/oinit/internal/keyalg"
 	"github.com/lbrocke/oinit/internal/liboinitca"
 	"github.com/lbrocke/oinit/internal/oidc"
 	"github.com/lbrocke/oinit/internal/oinit"
@@ -280,12 +282,7 @@ func handleCommandList() {
 // getTokenFromOidcAgent prompts the user to select a supported OIDC issuer
 // and then requests an access token via oidc-agent. It takes the CA client
 // and host as arguments and returns the access token and the issuer URL.
-func getTokenFromOidcAgent(caClient liboinitca.Client, host string) (string, string) {
-
-	hostRes, err := caClient.GetHost(host)
-	if err != nil {
-		log.LogFatalTTY("Contacting the CA failed: " + err.Error())
-	}
+func getTokenFromOidcAgent(hostRes api.ApiResponseHost) (string, string) {
 
 	// Put provider URLs into slice to be able to sort them
 	providers := make([]string, len(hostRes.Providers))
@@ -408,11 +405,7 @@ func promptProviders(providers []string) (string, error) {
 
 // promptForManualToken prompts the user to manually enter an access token
 // when oidc-agent is not available. Shows the list of supported providers.
-func promptForManualToken(caClient liboinitca.Client, host string) string {
-	hostRes, err := caClient.GetHost(host)
-	if err != nil {
-		log.LogFatalTTY("Contacting the CA failed: " + err.Error())
-	}
+func promptForManualToken(hostRes api.ApiResponseHost) string {
 
 	// Display supported providers
 	log.LogTTY("Supported OIDC providers for this host:")
@@ -442,20 +435,36 @@ func promptForManualToken(caClient liboinitca.Client, host string) string {
 	return token
 }
 
-// generateEd25519Keys generates a new ED25519 key pair and returns the
-// marshalled public key (ssh-ed25519 AAA...) as well as private key.
-func generateEd25519Keys() (string, ed25519.PrivateKey, error) {
-	pubkey, privkey, err := ed25519.GenerateKey(nil)
+// fallbackKeyAlgorithm is used when the CA does not advertise key algorithms
+// (oinit-ca before user-key-algorithms existed). Such CAs accept RSA keys of at
+// least 3072 bits.
+var fallbackKeyAlgorithm = keyalg.Alg{Kind: keyalg.RSA, Bits: 4096}
+
+// chooseKeyAlgorithm picks the first algorithm from the CA's advertised list
+// (in the CA's order of preference) that this client supports. A CA that does
+// not advertise any (older oinit-ca) gets fallbackKeyAlgorithm.
+func chooseKeyAlgorithm(advertised []string) (keyalg.Alg, error) {
+	if len(advertised) == 0 {
+		return fallbackKeyAlgorithm, nil
+	}
+	for _, name := range advertised {
+		if alg, err := keyalg.Parse(name); err == nil {
+			return alg, nil
+		}
+	}
+	return keyalg.Alg{}, fmt.Errorf("none of the key algorithms accepted by the CA is supported: %s",
+		strings.Join(advertised, ", "))
+}
+
+// generateKeys generates a new key pair of the given algorithm and returns the
+// marshalled public key (e.g. "ssh-rsa AAA...") as well as the private key.
+func generateKeys(alg keyalg.Alg) (string, crypto.Signer, error) {
+	privkey, pubkey, err := alg.Generate()
 	if err != nil {
 		return "", nil, err
 	}
 
-	pubkeyInst, err := ssh.NewPublicKey(pubkey)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(pubkeyInst)), "\n"), privkey, nil
+	return strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(pubkey)), "\n"), privkey, nil
 }
 
 // handleCommandMatch handles the 'match' command to match a host managed by oinit.
@@ -557,6 +566,14 @@ func handleCommandMatch(args []string) {
 			return
 		}
 	}
+	// Fetch host information once: it carries the supported OIDC providers
+	// (needed for oidc-agent and manual token entry) and the key algorithms
+	// the CA accepts for this host.
+	hostRes, err := caClient.GetHost(host)
+	if err != nil {
+		log.LogFatalTTY("Contacting the CA failed: " + err.Error())
+	}
+
 	// Get the Access Token and (if known) the OIDC issuer URL.
 	// The issuer is passed to the CA so it can be used in the certificate
 	// even when the access token is not a JWT (opaque token).
@@ -620,7 +637,7 @@ func handleCommandMatch(args []string) {
 		if oidc.AgentIsRunning() {
 			// Use oidc-agent to get token. The issuer (provider URL)
 			// is known from the provider selection.
-			token, issuer = getTokenFromOidcAgent(caClient, host)
+			token, issuer = getTokenFromOidcAgent(hostRes)
 			tokenSource = "oidc-agent"
 		}
 	}
@@ -628,7 +645,7 @@ func handleCommandMatch(args []string) {
 	if token == "" {
 		log.LogDebugTTY("Searching token in manual prompt")
 		log.LogDebugTTY("oidc-agent is not running.")
-		token = promptForManualToken(caClient, host)
+		token = promptForManualToken(hostRes)
 		tokenSource = "manual entry"
 	}
 
@@ -641,8 +658,12 @@ func handleCommandMatch(args []string) {
 		}
 	}
 
-	log.LogDebugTTY("Generating private ssh-cert-key")
-	pubkey, privkey, err := generateEd25519Keys()
+	alg, err := chooseKeyAlgorithm(hostRes.KeyAlgorithms)
+	if err != nil {
+		log.LogFatalTTY(err.Error())
+	}
+	log.LogDebugTTY("Generating private ssh-cert-key (" + alg.String() + ")")
+	pubkey, privkey, err := generateKeys(alg)
 	if err != nil {
 		log.LogFatalTTY("There was an error generating a temporary key pair.")
 	}
@@ -769,7 +790,7 @@ func hasValidCertificateFile(host, hostport string) bool {
 
 // saveCertificateToFiles saves the SSH certificate and private key to files
 // in the user's .ssh directory when ssh-agent is not available.
-func saveCertificateToFiles(host string, hostport string, cert *ssh.Certificate, privkey ed25519.PrivateKey) error {
+func saveCertificateToFiles(host string, hostport string, cert *ssh.Certificate, privkey crypto.Signer) error {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return err
