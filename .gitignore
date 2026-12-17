@@ -13,3 +13,5 @@ man/*.1
 man/*.5
 man/*.8
 man/*.gz
+webssh-oidc
+ssh2-fork
