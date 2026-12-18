@@ -36,6 +36,8 @@ const (
 	COMMAND_LIST   = "list"
 	COMMAND_MATCH  = "match"
 
+	COMMAND_GET_CONFIG = "get-config"
+
 	USAGE = "Usage:\n" +
 		"\toinit add    [-y] <ssh-host>[:port] [http[s]://<ca-host>[:<port>]]\n" +
 		"                                \tAdd a host managed by oinit (CA auto-discovered via DNS/HTTPS\n" +
@@ -47,13 +49,8 @@ const (
 		"                                \tFetch a certificate for a managed host. Invoked automatically by\n" +
 		"                                \tOpenSSH via a 'Match exec' block (as 'oinit match %h %p'); rarely\n" +
 		"                                \trun by hand. Exits 0 if the host is managed, non-zero otherwise.\n" +
-		"\n" +
-		"\tThe following environment variables are considered as follows:\n" +
-		"\tSkip prompting:\n" +
-		"\t  - OIDC_AGENT_ACCOUNT:			Name of an oidc-agent account to use\n" +
-		"\t  - OIDC_ISS, or OIDC_ISSUER:		Name of an oidc-issuer to use\n" +
-		"\tFind an access token\n" +
-		"\t  ACCESS_TOKEN, BEARER_TOKEN, OIDC, OS_ACCESS_TOKEN, OIDC_ACCESS_TOKEN\n"
+		"\toinit get-config\t\tPrint the current settings as a documented, sourceable\n" +
+		"                                \tsh file (e.g. 'oinit get-config > oinit.env; . ./oinit.env').\n"
 )
 
 // version is the oinit version string shown in usage/`--version`. It is
@@ -64,7 +61,7 @@ var version = "dev"
 
 // printUsage prints the version banner followed by the usage text.
 func printUsage() {
-	fmt.Printf("oinit %s\n%s", version, USAGE)
+	fmt.Printf("oinit %s\n%s%s", version, USAGE, envUsage())
 }
 
 // extractYesFlag removes "-y"/"--yes" from args and reports whether it was
@@ -844,6 +841,8 @@ func main() {
 		handleCommandList()
 	case COMMAND_MATCH:
 		handleCommandMatch(args[1:])
+	case COMMAND_GET_CONFIG:
+		writeConfig(os.Stdout, os.Getenv)
 	case "-v", "--version":
 		fmt.Printf("oinit %s\n", version)
 	case "-h", "--help":
