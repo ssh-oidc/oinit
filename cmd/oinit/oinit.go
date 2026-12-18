@@ -36,6 +36,8 @@ const (
 	COMMAND_LIST   = "list"
 	COMMAND_MATCH  = "match"
 
+	COMMAND_GET_CONFIG = "get-config"
+
 	USAGE = "Usage:\n" +
 		"\toinit add    [-y] <ssh-host>[:port] [http[s]://<ca-host>[:<port>]]\n" +
 		"                                \tAdd a host managed by oinit (CA auto-discovered via DNS/HTTPS\n" +
@@ -47,13 +49,8 @@ const (
 		"                                \tFetch a certificate for a managed host. Invoked automatically by\n" +
 		"                                \tOpenSSH via a 'Match exec' block (as 'oinit match %h %p'); rarely\n" +
 		"                                \trun by hand. Exits 0 if the host is managed, non-zero otherwise.\n" +
-		"\n" +
-		"\tThe following environment variables are considered as follows:\n" +
-		"\tSkip prompting:\n" +
-		"\t  - OIDC_AGENT_ACCOUNT:			Name of an oidc-agent account to use\n" +
-		"\t  - OIDC_ISS, or OIDC_ISSUER:		Name of an oidc-issuer to use\n" +
-		"\tFind an access token\n" +
-		"\t  ACCESS_TOKEN, BEARER_TOKEN, OIDC, OS_ACCESS_TOKEN, OIDC_ACCESS_TOKEN\n"
+		"\toinit get-config\t\tPrint the current settings as a documented, sourceable\n" +
+		"                                \tsh file (e.g. 'oinit get-config > oinit.env; . ./oinit.env').\n"
 )
 
 // version is the oinit version string shown in usage/`--version`. It is
@@ -64,7 +61,7 @@ var version = "dev"
 
 // printUsage prints the version banner followed by the usage text.
 func printUsage() {
-	fmt.Printf("oinit %s\n%s", version, USAGE)
+	fmt.Printf("oinit %s\n%s%s", version, USAGE, envUsage())
 }
 
 // extractYesFlag removes "-y"/"--yes" from args and reports whether it was
@@ -522,13 +519,29 @@ func handleCommandMatch(args []string) {
 			"Did you run 'oinit add " + hostport + "' yet?")
 	}
 
+	store, err := parseCertStore(os.Getenv(ENV_CERT_STORE))
+	if err != nil {
+		log.LogFatalTTY(err.Error())
+	}
+	log.LogDebugTTY("Certificate store: " + string(store))
+
 	caClient := liboinitca.NewClient(ca)
 
 	var sshAgent agent.ExtendedAgent
 	var useAgent bool
 
-	// Check if ssh-agent is running
-	if sshutil.AgentIsRunning() {
+	agentRunning := store != certStoreFile && sshutil.AgentIsRunning()
+	if store == certStoreAgent {
+		if !agentRunning {
+			log.LogFatalTTY(ENV_CERT_STORE + "=agent, but no ssh-agent is reachable via SSH_AUTH_SOCK.")
+		}
+		if sshutil.IsGPGAgent() {
+			log.LogFatalTTY(ENV_CERT_STORE + "=agent, but the ssh-agent is gpg-agent, which cannot hold certificates.")
+		}
+	}
+
+	// Check if ssh-agent is running (never consulted in file mode)
+	if agentRunning {
 		sshAgent, _ = sshutil.GetAgent()
 
 		// Check if the agent is gpg-agent, which doesn't support certificates
@@ -557,10 +570,12 @@ func handleCommandMatch(args []string) {
 	} else {
 		useAgent = false
 	}
-	if !useAgent {
-		// log.LogWarnTTY("ssh-agent is not running. Certificate will be saved to file.")
-
-		// Check if we already have a valid certificate file
+	// Check if we already have a valid certificate file. In auto mode this
+	// also applies when an agent is running: an agent that refuses
+	// certificates makes us fall back to files below, and the file written
+	// then must be reused instead of requesting a new certificate every time.
+	// In agent mode files are never consulted.
+	if store != certStoreAgent {
 		if hasValidCertificateFile(host, hostport) {
 			log.LogDebugTTY("Using existing certificate file")
 			return
@@ -585,51 +600,20 @@ func handleCommandMatch(args []string) {
 	// oidc-agent problem).
 	var tokenSource string
 
-	// ... from environment variable
-	log.LogDebugTTY("Searching token in environment")
-	token = util.Getenvs("ACCESS_TOKEN", "BEARER_TOKEN", "OIDC", "OS_ACCESS_TOKEN",
-		"OIDC_ACCESS_TOKEN", "WATTS_TOKEN", "WATTSON_TOKEN")
+	// ... from the environment and token files (WLCG Bearer Token Discovery,
+	// then the additional token variables)
+	log.LogDebugTTY("Searching token in environment and token files")
+	token, tokenSource, err = discoverToken(tokenEnv{
+		getenv:    os.Getenv,
+		readFile:  readTokenFile,
+		euid:      os.Geteuid(),
+		tmpTokens: tmpTokensSupported(),
+	})
+	if err != nil {
+		log.LogFatalTTY(err.Error())
+	}
 	if token != "" {
-		tokenSource = "an environment variable (ACCESS_TOKEN/BEARER_TOKEN/OIDC/...)"
 		log.LogDebugTTY("Using token from " + tokenSource)
-	}
-
-	// ... from BEARER_TOKEN_FILE
-	if token == "" {
-		log.LogDebugTTY("Searching token in BEARER_TOKEN_FILE")
-		token_file := util.Getenvs("BEARER_TOKEN_FILE")
-		if token_file != "" {
-			if tok, ok := readTokenFile(token_file); ok {
-				token = tok
-				tokenSource = "file " + token_file + " (BEARER_TOKEN_FILE)"
-				log.LogDebugTTY("Using token from file: " + token_file)
-			}
-		}
-	}
-	// ... from $XDG_RUNTIME_DIR/bt_u$ID
-	if token == "" {
-		log.LogDebugTTY("Searching token in XDG_RUNTIME_DIR/bt_$ID")
-		xdgRuntimeDir := os.Getenv("XDG_RUNTIME_DIR")
-		if xdgRuntimeDir != "" {
-			userID := os.Getuid()
-			tokenFile := filepath.Join(xdgRuntimeDir, fmt.Sprintf("bt_u%d", userID))
-			if tok, ok := readTokenFile(tokenFile); ok {
-				token = tok
-				tokenSource = "file " + tokenFile
-				log.LogDebugTTY("Using token from file: " + tokenFile)
-			}
-		}
-	}
-	if token == "" {
-		// ... from /tmp/bt_u$ID
-		log.LogDebugTTY("Searching token in /tmp/bt_u$ID")
-		userID := os.Getuid()
-		tokenFile := fmt.Sprintf("/tmp/bt_u%d", userID)
-		if tok, ok := readTokenFile(tokenFile); ok {
-			token = tok
-			tokenSource = "file " + tokenFile
-			log.LogDebugTTY("Using token from file: " + tokenFile)
-		}
 	}
 	// ... from oidc-agent
 	if token == "" {
@@ -702,7 +686,7 @@ func handleCommandMatch(args []string) {
 	}
 
 	if useAgent {
-		if sshAgent.Add(agent.AddedKey{
+		err := sshAgent.Add(agent.AddedKey{
 			PrivateKey:   privkey,
 			Certificate:  cert,
 			LifetimeSecs: lifetimeSecs,
@@ -710,13 +694,20 @@ func handleCommandMatch(args []string) {
 			// this host in the agent (and remove it on 'oinit del'); the CA's
 			// KeyId is the audit identity and does not encode the host.
 			Comment: sshutil.AgentCertComment(host),
-		}) != nil {
-			log.LogFatalTTY("Cannot add private key and certificate to ssh-agent.")
-		} else {
-			// log.LogSuccessTTY(fmt.Sprintf("Received a certificate which is valid until %s", validUntil))
+		})
+		switch {
+		case err == nil:
 			log.LogDebugTTY("Certificate stored in ssh-agent")
+		case store == certStoreAgent:
+			log.LogFatalTTY("Cannot add private key and certificate to ssh-agent (" + err.Error() + ").\n" +
+				"Not falling back to file storage because " + ENV_CERT_STORE + "=agent.")
+		default:
+			// Some agents refuse certificates or externally added keys.
+			log.LogDebugTTY("ssh-agent refused the certificate (" + err.Error() + "), saving it to file instead")
+			useAgent = false
 		}
-	} else {
+	}
+	if !useAgent {
 		// Save certificate and private key to files
 		if err := saveCertificateToFiles(host, hostport, cert, privkey); err != nil {
 			log.LogFatalTTY("Failed to save certificate to file: " + err.Error())
@@ -850,6 +841,8 @@ func main() {
 		handleCommandList()
 	case COMMAND_MATCH:
 		handleCommandMatch(args[1:])
+	case COMMAND_GET_CONFIG:
+		writeConfig(os.Stdout, os.Getenv)
 	case "-v", "--version":
 		fmt.Printf("oinit %s\n", version)
 	case "-h", "--help":

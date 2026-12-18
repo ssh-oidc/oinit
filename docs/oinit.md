@@ -65,7 +65,21 @@ Lists all hosts currently managed by oinit.
 
 ### `oinit match <host> <port>`
 
-Internal command used by SSH via ProxyCommand to obtain certificates. Not typically run manually.
+Internal command invoked by OpenSSH via the `Match exec` block to obtain certificates. Not typically
+run manually.
+
+### `oinit get-config`
+
+Prints the current configuration as a POSIX sh file that can be sourced. Each oinit setting is
+documented in comments; variables that are set are written as `export` lines, unset ones are shown
+commented out with their default. Access token variables (`BEARER_TOKEN`, `ACCESS_TOKEN`, ...) and
+variables set by other software (`SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `OIDC_SOCK`, ...) are omitted.
+
+```bash
+# Keep the private key out of the filesystem from now on
+OINIT_CERT_STORE=agent oinit get-config > ~/.config/oinit.env
+echo '. ~/.config/oinit.env' >> ~/.profile
+```
 
 ## Verifying the CA key
 
@@ -275,88 +289,75 @@ You can manually specify the CA by running:
 
 ## Access Token Discovery
 
-oinit searches for access tokens in the following order, using the first token found:
+oinit uses the first token found, in this order. Steps 1–4 implement the
+WLCG Bearer Token Discovery specification;
+`$EUID` is the effective user ID.
 
-### 1. Environment Variables
+1. `BEARER_TOKEN` environment variable
+2. The file named by `BEARER_TOKEN_FILE`
+3. `$XDG_RUNTIME_DIR/bt_u$EUID` (e.g. `/run/user/1000/bt_u1000`), if `XDG_RUNTIME_DIR` is set
+4. `/tmp/bt_u$EUID` (not on Windows)
+5. Additional environment variables, not part of the WLCG spec, in this order:
+   `ACCESS_TOKEN`, `OIDC`, `OS_ACCESS_TOKEN`, `OIDC_ACCESS_TOKEN`, `WATTS_TOKEN`, `WATTSON_TOKEN`
+6. oidc-agent (see below)
+7. Manual entry on the terminal
 
-The following environment variables are checked (in order):
+Details:
 
-```bash
- ACCESS_TOKEN, BEARER_TOKEN, OIDC, OS_ACCESS_TOKEN, OIDC_ACCESS_TOKEN, WATTS_TOKEN, WATTSON_TOKEN
-```
+- Leading/trailing whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) is stripped from every candidate.
+  An empty candidate or a missing file moves on to the next step.
+- A non-empty candidate that is not a valid RFC 6750 bearer token stops discovery with an error.
+- Token files are only read if they are regular files (symlinks are not followed), owned by the
+  effective user and not writable by group/others; otherwise they are skipped (see `OINIT_DEBUG`).
+- Because the token files come before `ACCESS_TOKEN` & co., a stale `/tmp/bt_u$EUID` wins over such a
+  variable. If the CA rejects a token, the error message names the source it came from.
 
-### 2. Custom Token File
+### oidc-agent Integration
 
-Specify a custom file path containing the token:
-
-```bash
-export BEARER_TOKEN_FILE="/path/to/my-token.txt"
-```
-
-### 3. XDG Runtime Directory
-
-Standard location following XDG Base Directory specification:
-
-- Path: `$XDG_RUNTIME_DIR/bt_u$UID`
-- Example: `/run/user/1000/bt_u1000`
-
-### 4. Temporary Directory Fallback
-
-Fallback location for systems without XDG support:
-
-- Path: `/tmp/bt_u$UID`
-- Example: `/tmp/bt_u1000`
-
-### 5. oidc-agent Integration
-
-If no token is found in files or environment variables, oinit will:
+If no token was found in the environment or in files, oinit will:
 
 1. Check if `oidc-agent` is running
 2. Query the CA for supported OIDC providers
 3. Prompt you to select a provider
 4. Automatically request a token from oidc-agent
 
-**Environment Variables for oidc-agent:**
-
-- `OIDC_AGENT_ACCOUNT`: Pre-select a specific oidc-agent account
-- `OIDC_ISS` or `OIDC_ISSUER`: Pre-select a specific OIDC issuer, by the issuer URL
+`OIDC_AGENT_ACCOUNT` pre-selects an oidc-agent account, `OIDC_ISS` / `OIDC_ISSUER` pre-selects a
+provider by issuer URL:
 
 ```bash
-export OIDC_ISS="https://accounts.google.com
+export OIDC_ISS="https://accounts.google.com"
 ```
-
-### 6. Manual Token Entry
-
-As a last resort, oinit will prompt you to manually enter a token.
-
 
 ## Certificate Storage
 
-`oinit` stores SSH certificates using different methods based on your environment:
+Where the ephemeral private key and the certificate go is controlled by `OINIT_CERT_STORE`:
 
-### SSH Agent (Preferred)
+| Value | Behaviour |
+|---|---|
+| `auto` (default) | ssh-agent if one is reachable and it is not gpg-agent; otherwise — or if the agent refuses the certificate — files in `~/.ssh` |
+| `agent` | ssh-agent only. Fails if no usable agent is available or it refuses the certificate. The private key is never written to disk. |
+| `file` | Files in `~/.ssh` only; ssh-agent is never consulted. |
 
-When `ssh-agent` is running and it's not `gpg-agent`:
+Any other value is an error, so a typo cannot silently put a private key on disk.
 
-- Certificates are stored in memory
-- Automatic expiry handling
-- Seamless SSH integration
-
-**Note:** gpg-agent does not support SSH certificates, so oinit automatically falls back to file storage.
-
-### File Storage (Fallback)
-
-When `ssh-agent` is not available or is gpg-agent:
+File storage uses:
 
 - Private key: `~/.ssh/oinit_<host>_<port>`
 - Certificate: `~/.ssh/oinit_<host>_<port>-cert.pub`
-- Files are automatically managed and cleaned up when expired
+
+A valid certificate file is reused; an expired one is replaced on the next connection. Switching to
+`agent` does not delete files left over from earlier file storage — remove them manually if needed.
+
+**Note:** gpg-agent does not support SSH certificates. In `auto` mode oinit therefore uses files
+when gpg-agent is detected; in `agent` mode it fails.
 
 ## Configuration Files
 
-oinit reads configuration from:
+oinit has no configuration file of its own; its behaviour is controlled by
+environment variables (see [Environment Variables](#environment-variables)).
+The hosts it manages are read from:
 
-- **System-wide**: `/etc/ssh/oinit_hosts`
+- **System-wide**: `/etc/ssh/ssh_oinit_hosts`
 - **User-specific**: `~/.ssh/oinit_hosts`
 
 The hosts file maps hostnames to CA URLs using a simple space-separated format:
@@ -381,17 +382,28 @@ This ensures oinit is invoked for managed hosts and certificates are used correc
 
 ## Environment Variables
 
-### Authentication Control
+`oinit --help` lists the settings with one-line descriptions; `oinit get-config` prints them (without
+token variables), with current values, as a sourceable file.
 
-- `OIDC_AGENT_ACCOUNT`: Pre-select oidc-agent account
-- `OIDC_ISS`, `OIDC_ISSUER`: Pre-select OIDC issuer
-- `ACCESS_TOKEN`, `BEARER_TOKEN, OIDC, ...`: Provide token directly
-- `BEARER_TOKEN_FILE`: Path to file containing token
+### Settings
 
-### Debugging
+- `OINIT_CERT_STORE`: `auto` (default), `agent` or `file` — see [Certificate Storage](#certificate-storage)
+- `BEARER_TOKEN`: access token (WLCG step 1)
+- `BEARER_TOKEN_FILE`: file containing the access token (WLCG step 2)
+- `ACCESS_TOKEN`, `OIDC`, `OS_ACCESS_TOKEN`, `OIDC_ACCESS_TOKEN`, `WATTS_TOKEN`, `WATTSON_TOKEN`:
+  access token, used only if the WLCG steps found none
+- `OIDC_AGENT_ACCOUNT`: pre-select an oidc-agent account
+- `OIDC_ISS`, `OIDC_ISSUER`: pre-select an OIDC issuer by URL; also sent to the CA with tokens from the
+  environment or a file (needed for opaque tokens)
+- `OINIT_DEBUG`: any non-empty value enables debug logging
+- `NO_COLOR`: any non-empty value disables coloured output
 
-- `OINIT_DEBUG`: Enable detailed debug logging
+### Set by other software
 
+- `XDG_RUNTIME_DIR`: directory of the `bt_u$EUID` token file (WLCG step 3)
+- `SSH_AUTH_SOCK`: ssh-agent socket used for certificate storage
+- `GPG_AGENT_INFO`: if set, the agent is treated as gpg-agent (cannot hold certificates)
+- `OIDC_SOCK`, `OIDC_REMOTE_SOCK`: oidc-agent socket (local unix / remote TCP)
 
 ## Troubleshooting
 
