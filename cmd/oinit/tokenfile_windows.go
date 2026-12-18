@@ -5,7 +5,6 @@ package main
 
 import (
 	"os"
-	"strings"
 )
 
 // readTokenFile reads an access token from path. The Unix shared-/tmp threat
@@ -19,7 +18,7 @@ func readTokenFile(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	token := strings.TrimSpace(string(data))
+	token := trimToken(string(data))
 	if token == "" {
 		return "", false
 	}

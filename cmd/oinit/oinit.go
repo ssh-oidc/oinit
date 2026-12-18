@@ -603,51 +603,20 @@ func handleCommandMatch(args []string) {
 	// oidc-agent problem).
 	var tokenSource string
 
-	// ... from environment variable
-	log.LogDebugTTY("Searching token in environment")
-	token = util.Getenvs("ACCESS_TOKEN", "BEARER_TOKEN", "OIDC", "OS_ACCESS_TOKEN",
-		"OIDC_ACCESS_TOKEN", "WATTS_TOKEN", "WATTSON_TOKEN")
+	// ... from the environment and token files (WLCG Bearer Token Discovery,
+	// then the additional token variables)
+	log.LogDebugTTY("Searching token in environment and token files")
+	token, tokenSource, err = discoverToken(tokenEnv{
+		getenv:    os.Getenv,
+		readFile:  readTokenFile,
+		euid:      os.Geteuid(),
+		tmpTokens: tmpTokensSupported(),
+	})
+	if err != nil {
+		log.LogFatalTTY(err.Error())
+	}
 	if token != "" {
-		tokenSource = "an environment variable (ACCESS_TOKEN/BEARER_TOKEN/OIDC/...)"
 		log.LogDebugTTY("Using token from " + tokenSource)
-	}
-
-	// ... from BEARER_TOKEN_FILE
-	if token == "" {
-		log.LogDebugTTY("Searching token in BEARER_TOKEN_FILE")
-		token_file := util.Getenvs("BEARER_TOKEN_FILE")
-		if token_file != "" {
-			if tok, ok := readTokenFile(token_file); ok {
-				token = tok
-				tokenSource = "file " + token_file + " (BEARER_TOKEN_FILE)"
-				log.LogDebugTTY("Using token from file: " + token_file)
-			}
-		}
-	}
-	// ... from $XDG_RUNTIME_DIR/bt_u$ID
-	if token == "" {
-		log.LogDebugTTY("Searching token in XDG_RUNTIME_DIR/bt_$ID")
-		xdgRuntimeDir := os.Getenv("XDG_RUNTIME_DIR")
-		if xdgRuntimeDir != "" {
-			userID := os.Getuid()
-			tokenFile := filepath.Join(xdgRuntimeDir, fmt.Sprintf("bt_u%d", userID))
-			if tok, ok := readTokenFile(tokenFile); ok {
-				token = tok
-				tokenSource = "file " + tokenFile
-				log.LogDebugTTY("Using token from file: " + tokenFile)
-			}
-		}
-	}
-	if token == "" {
-		// ... from /tmp/bt_u$ID
-		log.LogDebugTTY("Searching token in /tmp/bt_u$ID")
-		userID := os.Getuid()
-		tokenFile := fmt.Sprintf("/tmp/bt_u%d", userID)
-		if tok, ok := readTokenFile(tokenFile); ok {
-			token = tok
-			tokenSource = "file " + tokenFile
-			log.LogDebugTTY("Using token from file: " + tokenFile)
-		}
 	}
 	// ... from oidc-agent
 	if token == "" {

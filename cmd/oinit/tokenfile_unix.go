@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"syscall"
 
 	"github.com/lbrocke/oinit/pkg/log"
@@ -22,7 +21,7 @@ const maxTokenFileSize = 1 << 20 // 1 MiB
 // to inject their own token, or a symlink to trick us into reading an unrelated
 // secret and transmitting it to the CA. To prevent that, the file is:
 //   - opened O_NOFOLLOW, so a symlink planted at the path is not followed;
-//   - required to be a regular file owned by the current user;
+//   - required to be a regular file owned by the effective user;
 //   - rejected if group- or world-writable, so only we could have written it.
 //
 // Returns the trimmed token and true, or "" and false if the file is missing,
@@ -46,7 +45,7 @@ func readTokenFile(path string) (string, bool) {
 		log.LogDebugTTY("Ignoring token file writable by group/other: " + path)
 		return "", false
 	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Geteuid()) {
 		log.LogDebugTTY(fmt.Sprintf("Ignoring token file not owned by current user (owner uid %d): %s", stat.Uid, path))
 		return "", false
 	}
@@ -55,7 +54,7 @@ func readTokenFile(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	token := strings.TrimSpace(string(data))
+	token := trimToken(string(data))
 	if token == "" {
 		return "", false
 	}
