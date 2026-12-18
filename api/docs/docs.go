@@ -174,6 +174,13 @@ const docTemplate = `{
         "api.ApiResponseHost": {
             "type": "object",
             "properties": {
+                "key_algorithms": {
+                    "description": "KeyAlgorithms lists the client key algorithms the CA certifies for this\nhost, in order of preference (e.g. \"rsa-4096\", \"ed25519\"). Clients\nshould generate the first one they support; keys of any other\nalgorithm are refused.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "providers": {
                     "type": "array",
                     "items": {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lbrocke/oinit/internal/keyalg"
 	"github.com/lbrocke/oinit/internal/util"
 	"github.com/lbrocke/oinit/pkg/log"
 
@@ -28,6 +29,12 @@ const (
 	// the CA and SSH servers without extending the certificate's future
 	// validity.
 	DefaultCertValidityBackdate = 3600
+
+	// DefaultUserKeyAlgorithms is the client key algorithm list (in order of
+	// preference) used when a host group does not set user-key-algorithms.
+	// ed25519 is included so that clients predating user-key-algorithms (which
+	// always send ed25519 keys) keep working after a CA upgrade.
+	DefaultUserKeyAlgorithms = "rsa-4096 ed25519"
 )
 
 type DefaultOptions struct {
@@ -48,6 +55,7 @@ type DefaultOptions struct {
 	AllowUsers           string `ini:"allow-users"`
 	BlockUsers           string `ini:"block-users"`
 	RequireTokenAud      string `ini:"require-token-aud"`
+	UserKeyAlgorithms    string `ini:"user-key-algorithms"`
 }
 
 type Keys struct {
@@ -67,6 +75,8 @@ type HostGroup struct {
 	AllowRootVal     bool
 	AllowUsersVal    []string
 	BlockUsersVal    []string
+	// UserKeyAlgorithmsVal is the parsed, canonical user-key-algorithms list.
+	UserKeyAlgorithmsVal []string
 }
 
 type Config struct {
@@ -90,6 +100,9 @@ type HostInfo struct {
 	AllowUsers           []string
 	BlockUsers           []string
 	RequireTokenAud      string
+	// UserKeyAlgorithms lists the accepted client key algorithms (canonical
+	// keyalg names) in order of preference.
+	UserKeyAlgorithms []string
 	Keys
 }
 
@@ -133,6 +146,7 @@ func Load(path string) (Config, error) {
 			AllowUsers:           defOptions.AllowUsers,
 			BlockUsers:           defOptions.BlockUsers,
 			RequireTokenAud:      defOptions.RequireTokenAud,
+			UserKeyAlgorithms:    defOptions.UserKeyAlgorithms,
 		}
 
 		if err := hostgroup.MapTo(opts); err != nil {
@@ -156,7 +170,8 @@ func Load(path string) (Config, error) {
 				key == "cert-principals" || key == "provision-user" ||
 				key == "default-user" || key == "force-command" ||
 				key == "allow-root" || key == "allow-users" ||
-				key == "block-users" || key == "require-token-aud" {
+				key == "block-users" || key == "require-token-aud" ||
+				key == "user-key-algorithms" {
 				continue
 			}
 
@@ -226,6 +241,18 @@ func Load(path string) (Config, error) {
 		// refused for this host group, taking precedence over allow-users and
 		// allow-root.
 		hg.BlockUsersVal = splitList(hg.BlockUsers)
+
+		// user-key-algorithms: ordered list of client key algorithms the CA
+		// advertises and accepts for this host group.
+		algs := hg.UserKeyAlgorithms
+		if strings.TrimSpace(algs) == "" {
+			algs = DefaultUserKeyAlgorithms
+		}
+		parsedAlgs, err := keyalg.ParseList(splitList(algs))
+		if err != nil {
+			return conf, fmt.Errorf("invalid user-key-algorithms in hostgroup %s: %w", hg.Name, err)
+		}
+		hg.UserKeyAlgorithmsVal = parsedAlgs
 
 		// Validate: if provisioning is disabled, a default-user must be set
 		if !hg.ProvisionUserVal && hg.DefaultUser == "" {
@@ -374,6 +401,7 @@ func (c Config) GetInfo(host string) (HostInfo, error) {
 					AllowUsers:           hostGroup.AllowUsersVal,
 					BlockUsers:           hostGroup.BlockUsersVal,
 					RequireTokenAud:      hostGroup.RequireTokenAud,
+					UserKeyAlgorithms:    hostGroup.UserKeyAlgorithmsVal,
 					Keys:                 hostGroup.Keys,
 				}, nil
 			}

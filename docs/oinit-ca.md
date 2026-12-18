@@ -67,6 +67,24 @@ cert-validity = 28800
 # validity is not extended. Set to 0 to disable. Default: 3600 (1 hour).
 # cert-validity-backdate = 3600
 
+# Client key algorithms the CA accepts for certification, in order of
+# preference (space- or comma-separated). The list is advertised to clients,
+# which generate an ephemeral key pair of the first algorithm they support; keys
+# of any other algorithm are refused.
+# Supported: ed25519, ecdsa-256, ecdsa-384, ecdsa-521, rsa-<bits> (3072..16384).
+# RSA sizes must match exactly. Note that RSA key generation runs on the client
+# for every new certificate and blocks the ssh login: rsa-4096 takes well under
+# a second to a few seconds, rsa-8192 can take tens of seconds.
+#
+# UPGRADE NOTE: oinit clients before this option existed always generate
+# ed25519 keys and are refused unless ed25519 is listed. The default lists it,
+# so upgrading the CA does not lock them out; set e.g.
+# user-key-algorithms = rsa-4096 once all clients are updated. The CA logs the
+# key algorithm of every issued certificate ("key-algorithm ed25519"), so
+# remaining old clients can be found in its log.
+# Default: rsa-4096 ed25519
+;user-key-algorithms = rsa-4096 ed25519
+
 # Fallback certificate validity, in case the token does not contain an
 # `exp`iry claim (e.g. google)
 cert-validity-fallback = 1000

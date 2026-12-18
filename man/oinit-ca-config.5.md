@@ -89,6 +89,21 @@ precedence over `allow-users` and `allow-root`.
 : When set, a JWT access token must carry this value in its `aud` claim. Only
 enforced for JWTs; opaque tokens are unaffected.
 
+`user-key-algorithms`
+: Client key algorithms accepted for certification, in order of preference,
+separated by spaces or commas. Advertised to clients via `GET /{host}`; the
+client generates an ephemeral key of the first algorithm it supports, and keys
+of any other algorithm are refused. Supported: `ed25519`, `ecdsa-256`,
+`ecdsa-384`, `ecdsa-521`, `rsa-`*bits* (3072 to 16384; the key size must match
+exactly). Default `rsa-4096 ed25519`. Clients older than this option always
+send Ed25519 keys and are refused unless `ed25519` is listed; the default lists
+it so that a CA upgrade does not lock them out. Set `rsa-4096` alone to refuse
+them. The key algorithm of every issued certificate is logged
+(`key-algorithm ed25519 (preference 2 of 2)`), together with the key
+fingerprint and certificate ID that sshd logs on login. Large RSA sizes make
+client key generation, which blocks the login, slow (seconds to tens of seconds
+for `rsa-8192`).
+
 # EXAMPLES
 
     # Global defaults
