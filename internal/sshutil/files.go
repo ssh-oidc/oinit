@@ -76,12 +76,12 @@ func PathsSSHKnownHosts() (FilePaths, error) {
 // On Unix or macOS, it returns:
 //
 //	user:   $HOME/.ssh/oinit_hosts
-//	system: /etc/ssh/oinit_hosts
+//	system: /etc/ssh/ssh_oinit_hosts
 //
 // On Windows, it returns:
 //
 //	user:   %userprofile%/.ssh/oinit_hosts
-//	system: %programdata%/ssh/oinit_hosts
+//	system: %programdata%/ssh/ssh_oinit_hosts
 func PathsHosts() (FilePaths, error) {
 	return findPaths(HOSTS_USER, HOSTS_SYSTEM)
 }
