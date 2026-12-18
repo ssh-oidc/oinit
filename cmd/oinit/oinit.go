@@ -522,13 +522,29 @@ func handleCommandMatch(args []string) {
 			"Did you run 'oinit add " + hostport + "' yet?")
 	}
 
+	store, err := parseCertStore(os.Getenv(ENV_CERT_STORE))
+	if err != nil {
+		log.LogFatalTTY(err.Error())
+	}
+	log.LogDebugTTY("Certificate store: " + string(store))
+
 	caClient := liboinitca.NewClient(ca)
 
 	var sshAgent agent.ExtendedAgent
 	var useAgent bool
 
-	// Check if ssh-agent is running
-	if sshutil.AgentIsRunning() {
+	agentRunning := store != certStoreFile && sshutil.AgentIsRunning()
+	if store == certStoreAgent {
+		if !agentRunning {
+			log.LogFatalTTY(ENV_CERT_STORE + "=agent, but no ssh-agent is reachable via SSH_AUTH_SOCK.")
+		}
+		if sshutil.IsGPGAgent() {
+			log.LogFatalTTY(ENV_CERT_STORE + "=agent, but the ssh-agent is gpg-agent, which cannot hold certificates.")
+		}
+	}
+
+	// Check if ssh-agent is running (never consulted in file mode)
+	if agentRunning {
 		sshAgent, _ = sshutil.GetAgent()
 
 		// Check if the agent is gpg-agent, which doesn't support certificates
@@ -557,10 +573,12 @@ func handleCommandMatch(args []string) {
 	} else {
 		useAgent = false
 	}
-	if !useAgent {
-		// log.LogWarnTTY("ssh-agent is not running. Certificate will be saved to file.")
-
-		// Check if we already have a valid certificate file
+	// Check if we already have a valid certificate file. In auto mode this
+	// also applies when an agent is running: an agent that refuses
+	// certificates makes us fall back to files below, and the file written
+	// then must be reused instead of requesting a new certificate every time.
+	// In agent mode files are never consulted.
+	if store != certStoreAgent {
 		if hasValidCertificateFile(host, hostport) {
 			log.LogDebugTTY("Using existing certificate file")
 			return
@@ -702,7 +720,7 @@ func handleCommandMatch(args []string) {
 	}
 
 	if useAgent {
-		if sshAgent.Add(agent.AddedKey{
+		err := sshAgent.Add(agent.AddedKey{
 			PrivateKey:   privkey,
 			Certificate:  cert,
 			LifetimeSecs: lifetimeSecs,
@@ -710,13 +728,20 @@ func handleCommandMatch(args []string) {
 			// this host in the agent (and remove it on 'oinit del'); the CA's
 			// KeyId is the audit identity and does not encode the host.
 			Comment: sshutil.AgentCertComment(host),
-		}) != nil {
-			log.LogFatalTTY("Cannot add private key and certificate to ssh-agent.")
-		} else {
-			// log.LogSuccessTTY(fmt.Sprintf("Received a certificate which is valid until %s", validUntil))
+		})
+		switch {
+		case err == nil:
 			log.LogDebugTTY("Certificate stored in ssh-agent")
+		case store == certStoreAgent:
+			log.LogFatalTTY("Cannot add private key and certificate to ssh-agent (" + err.Error() + ").\n" +
+				"Not falling back to file storage because " + ENV_CERT_STORE + "=agent.")
+		default:
+			// Some agents refuse certificates or externally added keys.
+			log.LogDebugTTY("ssh-agent refused the certificate (" + err.Error() + "), saving it to file instead")
+			useAgent = false
 		}
-	} else {
+	}
+	if !useAgent {
 		// Save certificate and private key to files
 		if err := saveCertificateToFiles(host, hostport, cert, privkey); err != nil {
 			log.LogFatalTTY("Failed to save certificate to file: " + err.Error())
